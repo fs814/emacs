@@ -7330,7 +7330,11 @@ case "$USE_X_TOOLKIT" in
   none) test "x$HAVE_GTK" = "xyes" && TOOLKIT_LIBW="$GTK_LIBS" ;;
 esac
 if test "$HAVE_XWIDGETS" = "yes"; then
-  TOOLKIT_LIBW="$TOOLKIT_LIBW -lXcomposite -lGL"
+  if test "$HAVE_X11" = "yes"; then
+    TOOLKIT_LIBW="$TOOLKIT_LIBW -lXcomposite -lGL"
+  elif test "$HAVE_PGTK" = "yes"; then
+    TOOLKIT_LIBW="$TOOLKIT_LIBW -lGL"
+  fi
 fi
 AC_SUBST([TOOLKIT_LIBW])
 

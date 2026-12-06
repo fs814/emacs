@@ -36,7 +36,6 @@ along with GNU Emacs.  If not, see <https://www.gnu.org/licenses/>. */
 
 /* Include xwidget bottom end headers.  */
 #ifdef USE_GTK
-#include <GL/glx.h>
 #include <JavaScriptCore/JavaScript.h>
 #include <cairo.h>
 #include <webkit2/webkit2.h>
@@ -2825,119 +2824,32 @@ webkit_script_dialog_cb (WebKitWebView *webview,
 
   return TRUE;
 }
-//#endif /* USE_GTK */
 
-static void
-glarea_render_frame (void)
-{
-  glClearColor (0.5, 0.5, 0.5, 1.0);
-  glClear (GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-  glMatrixMode (GL_PROJECTION);
-  glLoadIdentity ();
-  glOrtho (-1., 1., -1., 1., 1., 20.);
-
-  glMatrixMode (GL_MODELVIEW);
-  glLoadIdentity ();
-  gluLookAt (0., 0., 10., 0., 0., 0., 0., 1., 0.);
-
-  glBegin (GL_QUADS);
-  glColor3f (1., 0., 0.);
-  glVertex3f (-.75, -.75, 0.);
-  glColor3f (0., 1., 0.);
-  glVertex3f (.75, -.75, 0.);
-  glColor3f (0., 0., 1.);
-  glVertex3f (.75, .75, 0.);
-  glColor3f (1., 1., 0.);
-  glVertex3f (-.75, .75, 0.);
-  glEnd ();
-}
-
-/* For gtk3 offscreen rendered widgets.  */
+#ifdef HAVE_PGTK
 static gboolean
-xwidget_osr_draw_cb (GtkWidget *widget, cairo_t *cr, gpointer data)
-{
-  struct xwidget *xw
-    = g_object_get_data (G_OBJECT (widget), XG_XWIDGET);
-  struct xwidget_view *xv
-    = g_object_get_data (G_OBJECT (widget), XG_XWIDGET_VIEW);
-
-  if (EQ (xw->type, Qglarea))
-    {
-      error ("error in xwidget_osr_draw_cb");
-
-      GdkWindow *xwin = gtk_widget_get_window (xw->widgetwindow_osr);
-      GdkWindow *xwin_widget = gtk_widget_get_window (xv->widget);
-      GLXContext glcontext
-        = g_object_get_data (G_OBJECT (xv->widget), XG_GL_CONTEXT);
-      struct buffer *buf = XBUFFER (xw->buffer),
-                    *old = current_buffer;
-
-      set_buffer_internal (buf);
-
-      if (glXMakeCurrent (GDK_WINDOW_XDISPLAY (xwin),
-                          GDK_WINDOW_XID (xwin_widget), glcontext))
-        {
-          error ("error in xwidget_osr_draw_cb glx");
-          if (!NILP (xw->init_func))
-            {
-              call3 (xw->init_func, make_fixed_natnum (xw->width),
-                     make_fixed_natnum (xw->height),
-                     xw->private_data);
-              xw->init_func = Qnil;
-            }
-
-          if (!NILP (xw->render_func))
-            call1 (xw->render_func, xw->private_data);
-
-          glarea_render_frame ();
-
-          glXSwapBuffers (GDK_WINDOW_XDISPLAY (xwin),
-                          GDK_WINDOW_XID (xwin_widget));
-        }
-
-      set_buffer_internal (old);
-
-      return TRUE;
-    }
-
-  cairo_rectangle (cr, 0, 0, xv->clip_right, xv->clip_bottom);
-  cairo_clip (cr);
-
-  gtk_widget_draw (xw->widget_osr, cr);
-  return FALSE;
-}
-
-static gboolean
-xwidget_osr_event_forward (GtkWidget *widget, GdkEvent *event,
-                           gpointer user_data)
-{
-  /* Copy events that arrive at the outer widget to the offscreen
-   * widget.  */
-  struct xwidget *xw
-    = g_object_get_data (G_OBJECT (widget), XG_XWIDGET);
-  GdkEvent *eventcopy = gdk_event_copy (event);
-  eventcopy->any.window = gtk_widget_get_window (xw->widget_osr);
-
-  /* TODO: This might leak events.  They should be deallocated later,
-     perhaps in xwgir_event_cb.  */
-  gtk_main_do_event (eventcopy);
-
-  /* Don't propagate this event further.  */
-  return TRUE;
-}
-
-static gboolean
-xwidget_osr_event_set_embedder (GtkWidget *widget, GdkEvent *event,
-                                gpointer data)
+glarea_render_cb (GtkGLArea *area, GdkGLContext *context, gpointer data)
 {
   struct xwidget_view *xv = data;
-  struct xwidget *xww = XXWIDGET (xv->model);
-  gdk_offscreen_window_set_embedder (gtk_widget_get_window (
-                                       xww->widgetwindow_osr),
-                                     gtk_widget_get_window (
-                                       xv->widget));
-  return FALSE;
+  struct xwidget *xw = XXWIDGET (xv->model);
+
+  if (NILP (xw->buffer))
+    return FALSE;
+
+  struct buffer *buf = XBUFFER (xw->buffer), *old = current_buffer;
+  set_buffer_internal (buf);
+
+  if (!NILP (xw->init_func))
+    {
+      calln (xw->init_func, make_fixed_natnum (xw->width),
+             make_fixed_natnum (xw->height), xw->private_data);
+      xw->init_func = Qnil;
+    }
+
+  if (!NILP (xw->render_func))
+    calln (xw->render_func, xw->private_data);
+
+  set_buffer_internal (old);
+  return TRUE;
 }
 
 static gboolean
@@ -2965,7 +2877,7 @@ glarea_button_event_cb (GtkWidget *widget, GdkEventButton *event,
         }
 
       set_buffer_internal (buf);
-      call3 (xw->mouse_button_cb, make_int (event->button), action,
+      calln (xw->mouse_button_cb, make_int (event->button), action,
              xw->private_data);
       set_buffer_internal (old);
     }
@@ -2984,13 +2896,14 @@ glarea_motion_notify_event_cb (GtkWidget *widget,
   if (!NILP (xw->cursor_pos_cb))
     {
       set_buffer_internal (buf);
-      call3 (xw->cursor_pos_cb, make_fixed_natnum (event->x),
-             make_fixed_natnum (event->y), xw->private_data);
+      calln (xw->cursor_pos_cb, make_int (lrint (event->x)),
+             make_int (lrint (event->y)), xw->private_data);
       set_buffer_internal (old);
     }
 
   return TRUE;
 }
+#endif /* HAVE_PGTK */
 #endif /* USE_GTK */
 
 /* Initializes and does initial placement of an xwidget view on
@@ -3015,124 +2928,7 @@ xwidget_init_view (struct xwidget *xww, struct glyph_string *s, int x,
   XSETWINDOW (xv->w, s->w);
   XSETXWIDGET (xv->model, xww);
 
-#ifdef USE_GTK
-  if (EQ (xww->type, Qwebkit) || EQ (xww->type, Qglarea))
-    {
-      xv->widget = gtk_drawing_area_new ();
-      /* Expose event handling.  */
-      gtk_widget_set_app_paintable (xv->widget, TRUE);
-      gtk_widget_add_events (xv->widget, GDK_ALL_EVENTS_MASK);
-
-      /* Draw the view on damage-event.  */
-      g_signal_connect (G_OBJECT (xww->widgetwindow_osr),
-                        "damage-event",
-                        G_CALLBACK (offscreen_damage_event),
-                        xv->widget);
-
-      if (EQ (xww->type, Qwebkit))
-        {
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "button-press-event",
-                            G_CALLBACK (xwidget_osr_event_forward),
-                            NULL);
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "button-release-event",
-                            G_CALLBACK (xwidget_osr_event_forward),
-                            NULL);
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "motion-notify-event",
-                            G_CALLBACK (xwidget_osr_event_forward),
-                            NULL);
-        }
-      else if (EQ (xww->type, Qglarea))
-        {
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "button-press-event",
-                            G_CALLBACK (glarea_button_event_cb),
-                            NULL);
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "button-release-event",
-                            G_CALLBACK (glarea_button_event_cb),
-                            NULL);
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "motion-notify-event",
-                            G_CALLBACK (
-                              glarea_motion_notify_event_cb),
-                            NULL);
-        }
-      else
-        {
-          /* xwgir debug, orthogonal to forwarding.  */
-          g_signal_connect (G_OBJECT (xv->widget),
-                            "enter-notify-event",
-                            G_CALLBACK (
-                              xwidget_osr_event_set_embedder),
-                            xv);
-        }
-      g_signal_connect (G_OBJECT (xv->widget), "draw",
-                        G_CALLBACK (xwidget_osr_draw_cb), NULL);
-    }
-
-  if (EQ (xww->type, Qglarea))
-    {
-      /* Create GL context. */
-      GdkWindow *xwin = gtk_widget_get_window (xww->widgetwindow_osr);
-
-      GLint attr_list[] = { GLX_DOUBLEBUFFER,
-                            GLX_RGBA,
-                            GLX_DEPTH_SIZE,
-                            16,
-                            GLX_RED_SIZE,
-                            8,
-                            GLX_GREEN_SIZE,
-                            8,
-                            GLX_BLUE_SIZE,
-                            8,
-                            None };
-      XVisualInfo *visualinfo
-        = glXChooseVisual (GDK_WINDOW_XDISPLAY (xwin),
-                           gdk_screen_get_number (
-                             gdk_window_get_screen (xwin)),
-                           attr_list);
-      GLXContext glcontext
-        = glXCreateContext (GDK_WINDOW_XDISPLAY (xwin), visualinfo,
-                            NULL, TRUE);
-      xfree (visualinfo);
-      g_object_set_data (G_OBJECT (xv->widget), XG_GL_CONTEXT,
-                         glcontext);
-    }
-
-  /* Widget realization.
-     Make container widget first, and put the actual widget inside the
-     container later.  Drawing should crop container window if
-     necessary to handle case where xwidget is partially obscured by
-     other Emacs windows.  Other containers than gtk_fixed where
-     explored, but
-     gtk_fixed had the most predictable behavior so far.  */
-
-  xv->emacswindow = FRAME_GTK_WIDGET (s->f);
-  xv->widgetwindow = gtk_fixed_new ();
-  gtk_widget_set_has_window (xv->widgetwindow, TRUE);
-  gtk_container_add (GTK_CONTAINER (xv->widgetwindow), xv->widget);
-
-  /* Store some xwidget data in the gtk widgets.  */
-  g_object_set_data (G_OBJECT (xv->widget), XG_FRAME_DATA, s->f);
-  g_object_set_data (G_OBJECT (xv->widget), XG_XWIDGET, xww);
-  g_object_set_data (G_OBJECT (xv->widget), XG_XWIDGET_VIEW, xv);
-  g_object_set_data (G_OBJECT (xv->widgetwindow), XG_XWIDGET, xww);
-  g_object_set_data (G_OBJECT (xv->widgetwindow), XG_XWIDGET_VIEW,
-                     xv);
-
-  gtk_widget_set_size_request (GTK_WIDGET (xv->widget), xww->width,
-                               xww->height);
-  gtk_widget_set_size_request (xv->widgetwindow, xww->width,
-                               xww->height);
-  gtk_fixed_put (GTK_FIXED (FRAME_GTK_WIDGET (s->f)),
-                 xv->widgetwindow, x, y);
-  xv->x = x;
-  xv->y = y;
-  gtk_widget_show_all (xv->widgetwindow);
-#elif HAVE_X_WINDOWS
+#ifdef HAVE_X_WINDOWS
   xv->dpy = FRAME_X_DISPLAY (s->f);
 
   xv->x = x;
@@ -3151,16 +2947,35 @@ xwidget_init_view (struct xwidget *xww, struct glyph_string *s, int x,
   xv->passive_grab = NULL;
 #elif defined HAVE_PGTK
   xv->dpyinfo = FRAME_DISPLAY_INFO (s->f);
-  xv->widget = gtk_drawing_area_new ();
-  gtk_widget_set_app_paintable (xv->widget, TRUE);
-  gtk_widget_add_events (xv->widget, GDK_ALL_EVENTS_MASK);
-  gtk_container_add (GTK_CONTAINER (FRAME_GTK_WIDGET (s->f)),
-                     xv->widget);
+  if (EQ (xww->type, Qglarea))
+    {
+      xv->widget = gtk_gl_area_new ();
+      gtk_widget_add_events (xv->widget, GDK_ALL_EVENTS_MASK);
+      gtk_container_add (GTK_CONTAINER (FRAME_GTK_WIDGET (s->f)),
+                         xv->widget);
+      g_object_set_data (G_OBJECT (xv->widget), XG_XWIDGET, xww);
+      g_signal_connect (xv->widget, "render",
+                        G_CALLBACK (glarea_render_cb), xv);
+      g_signal_connect (xv->widget, "button-press-event",
+                        G_CALLBACK (glarea_button_event_cb), NULL);
+      g_signal_connect (xv->widget, "button-release-event",
+                        G_CALLBACK (glarea_button_event_cb), NULL);
+      g_signal_connect (xv->widget, "motion-notify-event",
+                        G_CALLBACK (glarea_motion_notify_event_cb), NULL);
+    }
+  else
+    {
+      xv->widget = gtk_drawing_area_new ();
+      gtk_widget_set_app_paintable (xv->widget, TRUE);
+      gtk_widget_add_events (xv->widget, GDK_ALL_EVENTS_MASK);
+      gtk_container_add (GTK_CONTAINER (FRAME_GTK_WIDGET (s->f)),
+                         xv->widget);
 
-  g_signal_connect (xv->widget, "draw",
-                    G_CALLBACK (xwidget_view_draw_cb), xv);
-  g_signal_connect (xv->widget, "event",
-                    G_CALLBACK (xw_forward_event_from_view), xv);
+      g_signal_connect (xv->widget, "draw",
+                        G_CALLBACK (xwidget_view_draw_cb), xv);
+      g_signal_connect (xv->widget, "event",
+                        G_CALLBACK (xw_forward_event_from_view), xv);
+    }
 
   g_object_set_data (G_OBJECT (xv->widget), XG_XWIDGET_VIEW, xv);
 
@@ -3698,16 +3513,24 @@ DEFUN ("xwidget-glarea-make-current", Fxwidget_glarea_make_current,
 {
   GLAREA_FN_INIT ();
 
-#if USE_GTK
-  struct xwidget_view *xv
-    = g_object_get_data (G_OBJECT (xw->widget_osr), XG_XWIDGET_VIEW);
-  GdkWindow *xwin = gtk_widget_get_window (xw->widgetwindow_osr);
-  GdkWindow *xwin_widget = gtk_widget_get_window (xv->widget);
-  GLXContext glcontext
-    = g_object_get_data (G_OBJECT (xv->widget), XG_GL_CONTEXT);
-
-  glXMakeCurrent (GDK_WINDOW_XDISPLAY (xwin),
-                  GDK_WINDOW_XID (xwin_widget), glcontext);
+#ifdef USE_GTK
+#ifdef HAVE_PGTK
+  for (Lisp_Object tail = internal_xwidget_view_list; CONSP (tail);
+       tail = XCDR (tail))
+    {
+      if (XWIDGET_VIEW_P (XCAR (tail)))
+        {
+          struct xwidget_view *xv = XXWIDGET_VIEW (XCAR (tail));
+          if (XXWIDGET (xv->model) == xw && GTK_IS_GL_AREA (xv->widget))
+            {
+              gtk_gl_area_make_current (GTK_GL_AREA (xv->widget));
+              return Qnil;
+            }
+        }
+    }
+#endif
+  if (GTK_IS_GL_AREA (xw->widget_osr))
+    gtk_gl_area_make_current (GTK_GL_AREA (xw->widget_osr));
 #endif
 
   return Qnil;
